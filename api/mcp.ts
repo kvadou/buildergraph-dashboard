@@ -9,7 +9,6 @@
  */
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { scoreMatch, parseJD } from '../src/lib/matcher.js';
@@ -35,15 +34,6 @@ function checkRateLimit(ip: string): boolean {
   entry.count++;
   return entry.count <= RATE_LIMIT;
 }
-
-// ── CORS Headers ──
-
-const corsHeaders: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, mcp-session-id, mcp-protocol-version',
-  'Access-Control-Expose-Headers': 'mcp-session-id, mcp-protocol-version',
-};
 
 // ── Supabase Client ──
 
@@ -427,78 +417,73 @@ Status will be "pending_review" until the builder activates it.`,
   return server;
 }
 
-// ── Request Handler ──
+// ── Vercel Serverless Handler (Pages Router convention) ──
 
-async function handleMcpRequest(request: Request): Promise<Response> {
+import type { IncomingMessage, ServerResponse } from 'http';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+
+export default async function handler(req: IncomingMessage, res: ServerResponse) {
+  // CORS headers on all responses
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, mcp-session-id, mcp-protocol-version');
+  res.setHeader('Access-Control-Expose-Headers', 'mcp-session-id, mcp-protocol-version');
+
+  // CORS preflight
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+
   // Rate limiting
   const ip =
-    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
-    request.headers.get('x-real-ip') ||
+    (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
+    (req.headers['x-real-ip'] as string) ||
     'unknown';
 
   if (!checkRateLimit(ip)) {
-    return new Response(JSON.stringify({ error: 'Rate limit exceeded. 60 requests/hour.' }), {
-      status: 429,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '3600' });
+    res.end(JSON.stringify({ error: 'Rate limit exceeded. 60 requests/hour.' }));
+    return;
+  }
+
+  // Parse body
+  const body = await new Promise<string>((resolve) => {
+    let data = '';
+    req.on('data', (chunk: Buffer) => { data += chunk.toString(); });
+    req.on('end', () => resolve(data));
+  });
+
+  let parsedBody: unknown;
+  try {
+    parsedBody = JSON.parse(body);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Invalid JSON' }));
+    return;
   }
 
   const supabase = getSupabase();
   const mcpServer = createMcpServer(supabase);
 
-  // Create a stateless transport for this request
-  const transport = new WebStandardStreamableHTTPServerTransport({
-    sessionIdGenerator: undefined, // stateless
+  // Create stateless transport (no session management, perfect for serverless)
+  const transport = new StreamableHTTPServerTransport({
+    sessionIdGenerator: undefined,
     enableJsonResponse: true,
   });
 
-  // Connect server to transport
   await mcpServer.connect(transport);
 
-  // Handle the request and get the response
-  const response = await transport.handleRequest(request);
-
-  // Close transport after response (stateless — one request, one transport)
-  // We need to let the response stream first, so we don't await close here for SSE
-  // For JSON responses, closing is safe
-  transport.close().catch(() => {
-    // Ignore close errors in stateless mode
-  });
-
-  // Add CORS headers to the response
-  const newHeaders = new Headers(response.headers);
-  for (const [key, value] of Object.entries(corsHeaders)) {
-    newHeaders.set(key, value);
+  try {
+    await transport.handleRequest(req, res, parsedBody);
+  } catch (err) {
+    if (!res.headersSent) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'MCP handler failed' }));
+    }
   }
 
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: newHeaders,
-  });
-}
-
-// ── Vercel Edge-compatible exports ──
-
-export const config = {
-  runtime: 'nodejs',
-};
-
-export async function OPTIONS(): Promise<Response> {
-  return new Response(null, {
-    status: 204,
-    headers: corsHeaders,
-  });
-}
-
-export async function POST(request: Request): Promise<Response> {
-  return handleMcpRequest(request);
-}
-
-export async function GET(request: Request): Promise<Response> {
-  return handleMcpRequest(request);
-}
-
-export async function DELETE(request: Request): Promise<Response> {
-  return handleMcpRequest(request);
+  // Clean up
+  transport.close().catch(() => {});
 }
