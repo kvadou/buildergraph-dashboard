@@ -448,42 +448,34 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     return;
   }
 
-  // Parse body
-  const body = await new Promise<string>((resolve) => {
-    let data = '';
-    req.on('data', (chunk: Buffer) => { data += chunk.toString(); });
-    req.on('end', () => resolve(data));
-  });
-
-  let parsedBody: unknown;
-  try {
-    parsedBody = JSON.parse(body);
-  } catch {
+  // Vercel pre-parses JSON bodies for Node.js functions
+  const parsedBody = (req as any).body;
+  if (!parsedBody) {
     res.writeHead(400, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'Invalid JSON' }));
+    res.end(JSON.stringify({ error: 'Missing request body' }));
     return;
   }
 
-  const supabase = getSupabase();
-  const mcpServer = createMcpServer(supabase);
-
-  // Create stateless transport (no session management, perfect for serverless)
-  const transport = new StreamableHTTPServerTransport({
-    sessionIdGenerator: undefined,
-    enableJsonResponse: true,
-  });
-
-  await mcpServer.connect(transport);
-
   try {
+    const supabase = getSupabase();
+    const mcpServer = createMcpServer(supabase);
+
+    // Create stateless transport (no session management, perfect for serverless)
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+
+    await mcpServer.connect(transport);
     await transport.handleRequest(req, res, parsedBody);
+
+    // Clean up
+    transport.close().catch(() => {});
   } catch (err) {
+    console.error('MCP handler error:', err);
     if (!res.headersSent) {
       res.writeHead(500, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'MCP handler failed' }));
+      res.end(JSON.stringify({ error: 'MCP handler failed', detail: String(err) }));
     }
   }
-
-  // Clean up
-  transport.close().catch(() => {});
 }
