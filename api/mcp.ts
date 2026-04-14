@@ -193,23 +193,23 @@ function createMcpServer(supabase: SupabaseClient): McpServer {
     // Write to inbound_matches
     await supabase.from('inbound_matches').insert({
       profile_id: PROFILE_ID,
-      company: company || jd.title,
-      role: role || jd.title,
-      url: url || null,
-      jd_text: description,
+      job_title: role || jd.title,
+      company: company || null,
+      description: description.substring(0, 5000),
       score: result.score,
       match_level: result.matchLevel,
       reasons: result.reasons,
-      source: 'mcp',
     });
 
     // Write to match_logs
     await supabase.from('match_logs').insert({
       profile_id: PROFILE_ID,
-      event: 'match_opportunity',
-      payload: {
-        company: company || jd.title,
+      tool_name: 'match_opportunity',
+      request_data: {
+        company: company || null,
         role: role || jd.title,
+      },
+      response_summary: {
         score: result.score,
         matchLevel: result.matchLevel,
       },
@@ -254,23 +254,24 @@ Status will be "pending_review" until the builder activates it.`,
       monthlyBudget: z.number().optional().describe('Monthly budget in USD'),
     }),
   }, async ({ company, role, url, description, tier, targetSkills, targetBuilderTypes, contactEmail, monthlyBudget }) => {
+    const id = `sp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const { data, error } = await supabase
       .from('sponsored_listings')
       .insert({
+        id,
         profile_id: PROFILE_ID,
         company,
         role,
         url,
-        description,
+        description: description.substring(0, 5000),
         tier,
         target_skills: targetSkills || [],
-        target_builder_types: targetBuilderTypes || [],
         contact_email: contactEmail || null,
-        monthly_budget: monthlyBudget || null,
+        budget: monthlyBudget ? { monthlyBudget, spent: 0 } : null,
         status: 'pending_review',
         metrics: { impressions: 0, views: 0, pursues: 0, passes: 0 },
       })
-      .select('id, status, tier, created_at')
+      .select('id, status, tier, submitted_at')
       .single();
 
     if (error) {
