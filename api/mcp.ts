@@ -11,8 +11,8 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { scoreMatch, parseJD } from '../src/lib/matcher.js';
-import type { Profile } from '../src/lib/matcher.js';
+import { scoreMatch, parseJD } from './matcher.js';
+import type { Profile } from './matcher.js';
 
 // ── Constants ──
 
